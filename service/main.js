@@ -71,6 +71,16 @@ var planSteps = (body) => {
   }
   return top;
 };
+var planProblem = (answer) => {
+  if (!answer)
+    return "OpenChamber did not answer in time.";
+  const said = isRecord(answer.body) ? [answer.body.error, answer.body.message].find((value) => typeof value === "string" && value.trim() !== "") : undefined;
+  if (said)
+    return said.trim();
+  if (answer.status === 200)
+    return "OpenChamber returned the plan without its text.";
+  return answer.status ? `OpenChamber answered ${answer.status}.` : "OpenChamber could not be reached.";
+};
 var planSessionId = (session) => {
   if (typeof session === "string")
     return session || null;
@@ -1315,8 +1325,13 @@ var routes = {
     }
     if (isRecord(value.plan) && typeof value.plan.id === "string") {
       const full = await api(`/api/project-context/${encodeURIComponent(projectId)}/plans/${encodeURIComponent(value.plan.id)}`).catch(() => null);
-      const text2 = full?.status === 200 && isRecord(full.body) && typeof full.body.body === "string" ? full.body.body : "";
-      value = { ...value, steps: planSteps(text2) };
+      const text2 = full?.status === 200 && isRecord(full.body) && typeof full.body.body === "string" ? full.body.body : null;
+      if (text2 === null) {
+        value = { ...value, steps: [], problem: planProblem(full) };
+      } else {
+        const steps = planSteps(text2);
+        value = { ...value, steps, noChecklist: steps.length === 0 };
+      }
     }
     planCache.set(key, { at: Date.now(), value });
     if (planCache.size > 200)

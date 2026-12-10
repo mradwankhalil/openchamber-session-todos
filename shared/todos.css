@@ -203,6 +203,22 @@ html[data-motion="off"] ::view-transition-group(*) { animation: none !important;
 .btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
 textarea.note, input.field, select.field { width: 100%; border: 0; border-radius: 7px; background: var(--hover); }
 textarea.note { min-height: 54px; margin-top: 8px; padding: 6px 8px; resize: vertical; }
+/* Your notes on an item, and what "Tell the agent" will say. */
+.lab { margin: 12px 0 5px; color: var(--muted); font-size: .84em; }
+.notes { display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.nitem { display: flex; gap: 8px; align-items: flex-start; padding: 5px 4px 5px 8px; border-radius: 7px; background: var(--hover); }
+.nck { flex: none; width: 15px; height: 15px; margin: .2em 0 0; accent-color: var(--info); cursor: pointer; }
+.ntext { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; cursor: pointer; }
+.ntext time { display: block; margin-top: 1px; color: var(--faint); font-size: .8em; font-variant-numeric: tabular-nums; }
+.nitem .ib.tiny { flex: none; color: var(--muted); }
+.nadd { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.chip { padding: 2px 10px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: .9em; white-space: nowrap; }
+.chip:hover { background: var(--hover); color: var(--fg); }
+.chip[aria-pressed="true"] { border-color: var(--info); background: color-mix(in srgb, var(--info) 20%, transparent); color: var(--fg); }
+.pv { margin-top: 8px; padding: 7px 9px; border: 1px dashed var(--line); border-radius: 7px; color: var(--muted); font-size: .9em; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.pv.empty-pv { color: var(--faint); }
+.plan-note { margin: 6px 0 0; padding: 0; font-size: .9em; }
 .keys { padding: 6px 0 12px; color: var(--faint); font-size: .8em; }
 kbd { padding: 0 4px; border-radius: 4px; background: var(--hover); color: var(--muted); font: .94em var(--oc-mono, ui-monospace, monospace); }
 .subhead { display: flex; align-items: center; gap: 8px; width: 100%; min-height: var(--todo-row); padding: 2px 6px; border-radius: 6px; }

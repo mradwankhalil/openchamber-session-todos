@@ -29,13 +29,17 @@ import {
   editsFile,
   planSessionId,
   readBacklog,
+  planProblem,
   planSteps,
+  readMarks,
   readPlan,
+  tellMessage,
   readsOwnFile,
   splitTag,
   toMarkdown,
   todosForSession,
   EMPTY_MARKS,
+  MAX_NOTES,
   type Revision,
   type Todo,
 } from '../shared/model.ts';
@@ -86,20 +90,21 @@ describe('mixedPriorities', () => {
 
 describe('marks', () => {
   const list = [t('open one'), t('working', 'in_progress'), t('finished', 'completed')];
-  const marks = { ticks: { [itemKey('open one')]: 1, [itemKey('working')]: 2, [itemKey('finished')]: 3, [itemKey('gone')]: 4 }, notes: { [itemKey('open one')]: 'n', [itemKey('gone')]: 'old' } };
+  const note = (text: string) => ({ id: text, text, at: 1, include: true });
+  const marks = { ticks: { [itemKey('open one')]: 1, [itemKey('working')]: 2, [itemKey('finished')]: 3, [itemKey('gone')]: 4 }, notes: { [itemKey('open one')]: [note('n'), note('m')], [itemKey('gone')]: [note('old')] } };
 
   test('an open item you ticked is yours, not the agent\'s', () => {
     const views = applyMarks(list, marks, true);
     expect(views[0]?.mine).toBe(true);
     expect(views[0]?.status).toBe('pending');
-    expect(views[0]?.note).toBe('n');
+    expect(views[0]?.notes.map((item) => item.text)).toEqual(['n', 'm']);
     expect(views[2]?.mine).toBe(false);
   });
 
   test('switched off means no marks anywhere, and nothing is deleted', () => {
     const views = applyMarks(list, marks, false);
     expect(views.every((view) => !view.mine)).toBe(true);
-    expect(views[0]?.note).toBe('');
+    expect(views[0]?.notes).toEqual([]);
     expect(Object.keys(marks.ticks)).toHaveLength(4);
   });
 
@@ -121,6 +126,35 @@ describe('marks', () => {
 
   test('an empty read never prunes, so a settle-window miss cannot delete ticks', () => {
     expect(pruneMarks(marks, [])).toBe(marks);
+  });
+
+  test('a note saved before 0.2.3, one string per item, reads as one note that is sent', () => {
+    const read = readMarks({ ticks: {}, notes: { a: 'old note', b: '   ', c: [{ id: 'x', text: 'two', at: 5, include: false }, { text: '' }, 'three'] } });
+    expect(read.notes.a).toEqual([{ id: 'n0', text: 'old note', at: 0, include: true }]);
+    expect(read.notes.b).toBeUndefined();
+    expect(read.notes.c).toEqual([{ id: 'x', text: 'two', at: 5, include: false }, { id: 'n2', text: 'three', at: 0, include: true }]);
+  });
+
+  test('an item keeps every note up to the limit adding enforces', () => {
+    const many = Array.from({ length: MAX_NOTES }, (_, index) => ({ id: String(index), text: `note ${index}`, at: index, include: true }));
+    expect(readMarks({ ticks: {}, notes: { a: many } }).notes.a).toHaveLength(MAX_NOTES);
+  });
+});
+
+describe('tellMessage', () => {
+  test('each choice says something different about the item', () => {
+    expect(tellMessage('done', 'Ship it', [])).toBe('I finished this myself: "Ship it". Please update the todo list.');
+    expect(tellMessage('next', 'Ship it', [])).toBe('Please work on "Ship it" next.');
+    expect(tellMessage('drop', 'Ship it', [])).toBe('Please drop "Ship it" from the todo list; it is no longer needed.');
+    expect(tellMessage('ask', 'Ship it', [])).toBe('Where does "Ship it" stand?');
+  });
+  test('one note follows as a sentence, several as a list, blank ones are skipped', () => {
+    expect(tellMessage('next', 'X', ['Use main.', '  '])).toBe('Please work on "X" next. Use main.');
+    expect(tellMessage('done', 'X', ['one', 'two\nlines'])).toBe('I finished this myself: "X". Please update the todo list.\n- one\n- two\n  lines');
+  });
+  test('"Just my notes" needs a note', () => {
+    expect(tellMessage('note', 'X', [])).toBeNull();
+    expect(tellMessage('note', 'X', ['look at the log'])).toBe('About "X": look at the log');
   });
 });
 
@@ -146,6 +180,10 @@ describe('toMarkdown', () => {
     expect(text).toContain('- [x] c');
     expect(text).toContain('- [ ] ~~d~~ *(cancelled)*');
     expect(text).toContain('### Child (0/1)');
+  });
+  test('lists every note under its item', () => {
+    const views = applyMarks([t('a')], { ticks: {}, notes: { [itemKey('a')]: [{ id: '1', text: 'first', at: 0, include: true }, { id: '2', text: 'second\nline', at: 0, include: false }] } }, true);
+    expect(toMarkdown('S', views)).toContain('- [ ] a\n  - Note: first\n  - Note: second line');
   });
 });
 
@@ -432,8 +470,8 @@ describe('the plan a session works on', () => {
   });
   test('reads the plan and how it was found', () => {
     expect(readPlan({ plan: { id: 'shared:a.md', title: ' Plan A ', progress: { done: 17, total: 77 } }, how: 'edited', at: 5 }))
-      .toEqual({ id: 'shared:a.md', title: 'Plan A', done: 17, total: 77, how: 'edited', at: 5, steps: [] });
-    expect(readPlan({ plan: { title: 'B' }, how: 'linked' })).toEqual({ id: 'B', title: 'B', done: 0, total: 0, how: 'linked', at: 0, steps: [] });
+      .toEqual({ id: 'shared:a.md', title: 'Plan A', done: 17, total: 77, how: 'edited', at: 5, steps: [], problem: '', noChecklist: false });
+    expect(readPlan({ plan: { title: 'B' }, how: 'linked' })).toEqual({ id: 'B', title: 'B', done: 0, total: 0, how: 'linked', at: 0, steps: [], problem: '', noChecklist: false });
     expect(readPlan({ plan: null })).toBeNull();
     expect(readPlan({ plan: { title: '  ' } })).toBeNull();
   });
@@ -449,6 +487,21 @@ describe('the plan a session works on', () => {
     expect(planSteps('no steps here\n- [ ] x')).toEqual([]);
     expect(readPlan({ plan: { title: 'P' }, steps: [{ text: ' A ', done: true, steps: [{ text: 'B' }, { nope: 1 }] }, 'junk'] })?.steps)
       .toEqual([{ text: 'A', done: true, steps: [{ text: 'B', done: false, steps: [] }] }]);
+  });
+  test('a plan without steps says why: its text was unreadable, or it has no checklist', () => {
+    const tooBig = readPlan({ plan: { title: 'Big' }, how: 'linked', steps: [], problem: ' Plan exceeds 200000 characters ' });
+    expect(tooBig?.problem).toBe('Plan exceeds 200000 characters');
+    expect(tooBig?.noChecklist).toBe(false);
+    expect(readPlan({ plan: { title: 'Prose' }, steps: [], noChecklist: true })?.noChecklist).toBe(true);
+    // A checklist that is there wins over a stale flag.
+    expect(readPlan({ plan: { title: 'P' }, steps: [{ text: 'A' }], noChecklist: true })?.noChecklist).toBe(false);
+  });
+  test('names why OpenChamber gave no plan text', () => {
+    expect(planProblem(null)).toBe('OpenChamber did not answer in time.');
+    expect(planProblem({ status: 413, body: { error: 'Plan is too large' } })).toBe('Plan is too large');
+    expect(planProblem({ status: 500, body: null })).toBe('OpenChamber answered 500.');
+    expect(planProblem({ status: 200, body: { id: 'x' } })).toBe('OpenChamber returned the plan without its text.');
+    expect(planProblem({ status: 0, body: null })).toBe('OpenChamber could not be reached.');
   });
 });
 

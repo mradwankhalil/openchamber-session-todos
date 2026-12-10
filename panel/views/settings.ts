@@ -1,5 +1,5 @@
 import { h, icon } from '../../shared/dom.ts';
-import { resolveDepth } from '../../shared/model.ts';
+import { noteCount, resolveDepth } from '../../shared/model.ts';
 import { DEFAULTS, type Settings } from '../../shared/settings.ts';
 import type { App } from '../app.ts';
 import { pageTop } from './parts.ts';
@@ -63,7 +63,7 @@ export const viewSettings = (app: Pick<App, 'feed' | 'actions' | 'state'>): HTML
 
     box('Your marks',
       opt('Let me tick items', 'Off means read-only: no controls and no marks anywhere. Your ticks are kept. Agents never see them unless you tell them.', toggle('ticking', 'Let me tick items')),
-      opt('Clear my ticks and notes', `${Object.keys(state.marks.ticks).length} ticks, ${Object.keys(state.marks.notes).length} notes in this session`, h('button', { type: 'button', class: 'btn', onClick: () => actions.clearTicks() }, 'Clear'))),
+      opt('Clear my ticks and notes', `${Object.keys(state.marks.ticks).length} ticks, ${noteCount(state.marks)} notes in this session`, h('button', { type: 'button', class: 'btn', onClick: () => actions.clearTicks() }, 'Clear'))),
 
     box('Attention',
       opt('Say "no activity" after', 'For a session that has gone quiet with items still open.', range('quietMinutes', 1, 120, 1, ' min', 'Minutes before saying no activity')),

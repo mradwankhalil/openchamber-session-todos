@@ -11,7 +11,7 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 
-import { appendRevision, editsFile, isRecord, parseTodosFile, planSessionId, planSteps, readTodos, readsOwnFile, repairRevisions, todosForSession, OLDER_VERSION, type Revision, type Todo } from '../shared/model.ts';
+import { appendRevision, editsFile, isRecord, parseTodosFile, planProblem, planSessionId, planSteps, readTodos, readsOwnFile, repairRevisions, todosForSession, OLDER_VERSION, type Revision, type Todo } from '../shared/model.ts';
 import { DEFAULTS, readSettings, type Settings } from '../shared/settings.ts';
 import {
   MIN_OPENCODE,
@@ -681,8 +681,14 @@ const routes: Record<string, (body: Record<string, unknown>) => Promise<unknown>
     }
     if (isRecord(value.plan) && typeof value.plan.id === 'string') {
       const full = await api(`/api/project-context/${encodeURIComponent(projectId)}/plans/${encodeURIComponent(value.plan.id)}`).catch(() => null);
-      const text = full?.status === 200 && isRecord(full.body) && typeof full.body.body === 'string' ? full.body.body : '';
-      value = { ...value, steps: planSteps(text) };
+      const text = full?.status === 200 && isRecord(full.body) && typeof full.body.body === 'string' ? full.body.body : null;
+      if (text === null) {
+        // Say why, instead of showing a bare title: an oversized plan file is the usual cause.
+        value = { ...value, steps: [], problem: planProblem(full) };
+      } else {
+        const steps = planSteps(text);
+        value = { ...value, steps, noChecklist: steps.length === 0 };
+      }
     }
     planCache.set(key, { at: Date.now(), value });
     if (planCache.size > 200) planCache.delete(planCache.keys().next().value as string);

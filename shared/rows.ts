@@ -58,7 +58,7 @@ export const todoRow = (view: TodoView, options: RowOptions): HTMLElement => {
     view.mine ? h('span', { class: 'you' }, 'you') : null,
     options.markPriority && view.priority === 'high' && !view.mine && (view.status === 'pending' || view.status === 'in_progress')
       ? h('span', { class: 'prio', title: 'High priority' }, icon('flag')) : null,
-    view.note ? h('span', { class: 'prio note-mark', title: 'You left a note' }, icon('note')) : null,
+    view.notes.length > 0 ? h('span', { class: 'prio note-mark', title: view.notes.length === 1 ? 'You left a note' : `You left ${view.notes.length} notes` }, icon('note')) : null,
     options.meta ? h('span', { class: 'meta' }, options.meta) : null);
   return row;
 };

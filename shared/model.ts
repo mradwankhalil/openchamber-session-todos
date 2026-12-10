@@ -148,7 +148,8 @@ export const readBacklog = (raw: unknown): BacklogItem[] => {
 
 export type PlanStep = { text: string; done: boolean; steps: PlanStep[] };
 
-export type SessionPlan = { id: string; title: string; done: number; total: number; how: 'linked' | 'edited'; at: number; steps: PlanStep[] };
+/** problem: why the plan's text could not be read; noChecklist: it was read and has no `## Steps` checklist. */
+export type SessionPlan = { id: string; title: string; done: number; total: number; how: 'linked' | 'edited'; at: number; steps: PlanStep[]; problem: string; noChecklist: boolean };
 
 const STEP_LINE = /^(\s*)[-*] \[([ xX])\]\s+(.*\S)\s*$/;
 const MAX_PLAN_STEPS = 400;
@@ -191,7 +192,21 @@ export const readPlan = (raw: unknown): SessionPlan | null => {
   if (!title) return null;
   const progress = isRecord(plan.progress) ? plan.progress : {};
   const count = (value: unknown): number => (typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0);
-  return { id: String(plan.id ?? title), title, done: count(progress.done), total: count(progress.total), how: raw.how === 'linked' ? 'linked' : 'edited', at: typeof raw.at === 'number' ? raw.at : 0, steps: readSteps(raw.steps) };
+  const steps = readSteps(raw.steps);
+  return {
+    id: String(plan.id ?? title), title, done: count(progress.done), total: count(progress.total), how: raw.how === 'linked' ? 'linked' : 'edited', at: typeof raw.at === 'number' ? raw.at : 0, steps,
+    problem: typeof raw.problem === 'string' ? raw.problem.trim().slice(0, 300) : '',
+    noChecklist: raw.noChecklist === true && steps.length === 0,
+  };
+};
+
+/** Why OpenChamber gave no plan text, in words for the panel. */
+export const planProblem = (answer: { status: number; body: unknown } | null): string => {
+  if (!answer) return 'OpenChamber did not answer in time.';
+  const said = isRecord(answer.body) ? [answer.body.error, answer.body.message].find((value): value is string => typeof value === 'string' && value.trim() !== '') : undefined;
+  if (said) return said.trim();
+  if (answer.status === 200) return 'OpenChamber returned the plan without its text.';
+  return answer.status ? `OpenChamber answered ${answer.status}.` : 'OpenChamber could not be reached.';
 };
 
 /** The session a plan was last sent to, in whichever shape the host gives it. */
@@ -420,20 +435,71 @@ export const itemKey = (content: string): string => {
   return `${(hash >>> 0).toString(36)}-${content.length.toString(36)}`;
 };
 
-export type Marks = { ticks: Record<string, number>; notes: Record<string, string> };
+/** One of your notes on an item. include: whether "Tell the agent" adds it to the message. */
+export type Note = { id: string; text: string; at: number; include: boolean };
+
+export type Marks = { ticks: Record<string, number>; notes: Record<string, Note[]> };
 
 export const EMPTY_MARKS: Marks = { ticks: {}, notes: {} };
+
+/** Per item. Adding stops here, so reading never has to drop one. */
+export const MAX_NOTES = 50;
+
+const readNote = (raw: unknown, index: number): Note | null => {
+  // Before 0.2.3 an item had one note, stored as a plain string.
+  if (typeof raw === 'string') return raw.trim() ? { id: `n${index}`, text: raw, at: 0, include: true } : null;
+  if (!isRecord(raw) || typeof raw.text !== 'string' || !raw.text.trim()) return null;
+  return { id: typeof raw.id === 'string' && raw.id ? raw.id : `n${index}`, text: raw.text, at: typeof raw.at === 'number' ? raw.at : 0, include: raw.include !== false };
+};
 
 export const readMarks = (value: unknown): Marks => {
   if (!isRecord(value)) return EMPTY_MARKS;
   const ticks: Record<string, number> = {};
-  const notes: Record<string, string> = {};
+  const notes: Record<string, Note[]> = {};
   if (isRecord(value.ticks)) for (const [key, at] of Object.entries(value.ticks)) if (typeof at === 'number') ticks[key] = at;
-  if (isRecord(value.notes)) for (const [key, text] of Object.entries(value.notes)) if (typeof text === 'string') notes[key] = text;
+  if (isRecord(value.notes)) {
+    for (const [key, raw] of Object.entries(value.notes)) {
+      const list = (Array.isArray(raw) ? raw : [raw]).slice(0, MAX_NOTES).flatMap((entry, index) => readNote(entry, index) ?? []);
+      if (list.length > 0) notes[key] = list;
+    }
+  }
   return { ticks, notes };
 };
 
-export type TodoView = Todo & { key: string; mine: boolean; note: string };
+export const noteCount = (marks: Marks): number => Object.values(marks.notes).reduce((sum, list) => sum + list.length, 0);
+
+export type TodoView = Todo & { key: string; mine: boolean; notes: Note[] };
+
+// ----- Telling the agent about an item -----
+
+export type TellKind = 'done' | 'next' | 'drop' | 'ask' | 'note';
+
+export const TELL_KINDS: { kind: TellKind; label: string }[] = [
+  { kind: 'done', label: 'I finished it' },
+  { kind: 'next', label: 'Do it next' },
+  { kind: 'drop', label: 'Drop it' },
+  { kind: 'ask', label: 'Ask status' },
+  { kind: 'note', label: 'Just my notes' },
+];
+
+export const isTellKind = (value: unknown): value is TellKind => TELL_KINDS.some((entry) => entry.kind === value);
+
+/** The message for the message box: what you are telling the agent, then the notes you chose. Null when there is nothing to say. */
+export const tellMessage = (kind: TellKind, content: string, notes: string[]): string | null => {
+  const chosen = notes.map((text) => text.trim()).filter((text) => text !== '');
+  const head = {
+    done: `I finished this myself: "${content}". Please update the todo list.`,
+    next: `Please work on "${content}" next.`,
+    drop: `Please drop "${content}" from the todo list; it is no longer needed.`,
+    ask: `Where does "${content}" stand?`,
+    note: `About "${content}":`,
+  }[kind];
+  if (kind === 'note' && chosen.length === 0) return null;
+  if (chosen.length === 0) return head;
+  // One note reads as a sentence after the head; several as a list. A multi-line note keeps its lines, indented.
+  if (chosen.length === 1 && !chosen[0]?.includes('\n')) return `${head} ${chosen[0]}`;
+  return [head, ...chosen.map((text) => `- ${text.replace(/\n/g, '\n  ')}`)].join('\n');
+};
 
 const isOpen = (status: TodoStatus): boolean => status === 'pending' || status === 'in_progress';
 
@@ -444,7 +510,7 @@ export const applyMarks = (todos: Todo[], marks: Marks, enabled: boolean): TodoV
     ...todo,
     key,
     mine: enabled && isOpen(todo.status) && Object.hasOwn(marks.ticks, key),
-    note: enabled ? marks.notes[key] ?? '' : '',
+    notes: enabled ? marks.notes[key] ?? [] : [],
   };
 });
 
@@ -526,7 +592,7 @@ const markdownLine = (view: TodoView): string => {
 
 const markdownBlock = (level: string, title: string, views: TodoView[]): string => {
   const counts = countViews(views);
-  const lines = views.map((view) => view.note ? `${markdownLine(view)}\n  - Note: ${view.note}` : markdownLine(view));
+  const lines = views.map((view) => [markdownLine(view), ...view.notes.map((note) => `  - Note: ${note.text.replace(/\n/g, ' ')}`)].join('\n'));
   return [`${level} ${title} (${counts.done + counts.mine}/${counts.total})`, '', ...lines].join('\n');
 };
 

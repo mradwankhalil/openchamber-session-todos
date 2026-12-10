@@ -5,6 +5,7 @@ import { h, icon } from '../shared/dom.ts';
 import { createFeed, service } from '../shared/feed.ts';
 import {
   EMPTY_MARKS,
+  MAX_NOTES,
   applyMarks,
   countViews,
   descendants,
@@ -28,7 +29,9 @@ import {
   readTodos,
   resolveDepth,
   sessionState,
+  tellMessage,
   toMarkdown,
+  type TellKind,
   type BacklogItem,
   type PlanStep,
   type SessionPlan,
@@ -71,6 +74,11 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
     query: '',
     selected: null as string | null,
     marks: EMPTY_MARKS as Marks,
+    // What you are typing, kept here so a redraw never loses it: a new note per item, and your own item.
+    drafts: {} as Record<string, string>,
+    ownDraft: '',
+    // What "Tell the agent" says, per item.
+    tellKinds: {} as Record<string, TellKind>,
     folds: {} as Folds,
     own: [] as OwnItem[],
     revisions: [] as Revision[],
@@ -107,6 +115,9 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
   let statusTimer = 0;
   let lastSession: string | null = null;
   let renderSig = '';
+  // An IME or dead key is composing a character: redraws wait for it.
+  let composing = false;
+  let renderLater = false;
   let overviewBusy = false;
   let playTimer = 0;
   const listsRead = new Map<string, number>();
@@ -140,6 +151,9 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
     state.plan = null;
     state.query = '';
     state.marks = EMPTY_MARKS;
+    state.drafts = {};
+    state.ownDraft = '';
+    state.tellKinds = {};
     state.own = [];
     state.revisions = [];
     state.children = [];
@@ -335,14 +349,26 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
       void host.storage.set(marksKey(id), state.marks).catch(() => say('Could not save your tick.'));
       render(true, true);
     },
-    saveNote(key: string, text: string) {
+    // Typing only updates the draft: no redraw, so nothing moves under the cursor.
+    setDraft(key: string, text: string) {
+      state.drafts = { ...state.drafts, [key]: text };
+    },
+    setOwnDraft(text: string) { state.ownDraft = text; },
+    addNote(key: string) {
       const id = feed.session?.id;
-      if (!id) return;
-      const notes = { ...state.marks.notes };
-      if (text.trim()) notes[key] = text;
-      else delete notes[key];
-      state.marks = { ...state.marks, notes };
-      void host.storage.set(marksKey(id), state.marks).catch(() => say('Could not save your note.'));
+      const text = (state.drafts[key] ?? '').trim();
+      if (!id || !text) return;
+      if ((state.marks.notes[key]?.length ?? 0) >= MAX_NOTES) { say(`An item holds at most ${MAX_NOTES} notes. Delete one to add another.`); return; }
+      const note = { id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`, text, at: Date.now(), include: true };
+      const { [key]: _sent, ...drafts } = state.drafts;
+      state.drafts = drafts;
+      saveNotes(key, [...(state.marks.notes[key] ?? []), note]);
+    },
+    deleteNote(key: string, noteId: string) {
+      saveNotes(key, (state.marks.notes[key] ?? []).filter((note) => note.id !== noteId));
+    },
+    toggleNote(key: string, noteId: string) {
+      saveNotes(key, (state.marks.notes[key] ?? []).map((note) => (note.id === noteId ? { ...note, include: !note.include } : note)));
     },
     clearTicks() {
       const id = feed.session?.id;
@@ -359,9 +385,16 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
         say(`Could not reach the message box: ${error instanceof Error ? error.message : 'unknown error'}`);
       }
     },
+    setTellKind(key: string, kind: TellKind) {
+      state.tellKinds = { ...state.tellKinds, [key]: kind };
+      render(true);
+    },
+    tellKind: (view: TodoView): TellKind => state.tellKinds[view.key] ?? 'done',
+    tellText: (view: TodoView): string | null => tellMessage(actions.tellKind(view), view.content, view.notes.filter((note) => note.include).map((note) => note.text)),
     tell(view: TodoView) {
-      const note = view.note ? ` ${view.note}` : '';
-      void actions.compose(`I finished this myself: "${view.content}".${note} Please update the todo list.`);
+      const text = actions.tellText(view);
+      if (text === null) { say('Tick a note to send, or pick another message.'); return; }
+      void actions.compose(text);
     },
     askWhy(item: DroppedItem) {
       void actions.compose(`"${item.content}" left the todo list without a mention. Was that deliberate?`);
@@ -558,6 +591,17 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
     },
   };
 
+  function saveNotes(key: string, list: Marks['notes'][string]): void {
+    const id = feed.session?.id;
+    if (!id) return;
+    const notes = { ...state.marks.notes };
+    if (list.length > 0) notes[key] = list;
+    else delete notes[key];
+    state.marks = { ...state.marks, notes };
+    void host.storage.set(marksKey(id), state.marks).catch(() => say('Could not save your note.'));
+    render(true);
+  }
+
   const selectable = (): TodoView[] => {
     const groups = groupTodos(filterViews(views(), state.filter, state.query));
     const list = [...groups.active];
@@ -624,6 +668,12 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
       h('div', { class: 'plan-top' },
         h('button', { type: 'button', class: 'ref trunc plan-title', title: `${plan.title}: open Project knowledge`, onClick: () => actions.openBacklog() }, plan.title)),
       planLine(plan),
+      // Never just a bare title: say why there are no steps.
+      ...(plan.problem
+        ? [h('p', { class: 'empty problem plan-note' }, `Couldn't read this plan's text: ${plan.problem} A plan file over 200,000 characters is one cause; OpenChamber won't hand it out. Splitting the file fixes that.`)]
+        : plan.noChecklist
+          ? [h('p', { class: 'empty plan-note' }, 'This plan has no checklist under a "## Steps" heading, so there are no steps to show.')]
+          : []),
       ...(plan.steps.length > 0 ? [h('div', { class: 'psteps' }, ...plan.steps.flatMap((item, index) => step(item, String(index), 0)))] : []),
     ];
   };
@@ -673,7 +723,7 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
         ...(settings.refs ? { ref: refButton } : {}),
         ...(settings.ticking && open ? { onTick: () => actions.toggleTick(item.key) } : {}),
       });
-      return state.selected === item.key ? [node, h('div', { class: 'insp inline' }, ...inspector(ctx, item))] : [node];
+      return state.selected === item.key ? [node, h('div', { class: 'insp inline' }, ...inspector(ctx, item, 'inline'))] : [node];
     };
     const fold = (key: string, label: string, cls: string, items: TodoView[], fallback: boolean): HTMLElement[] => {
       if (items.length === 0) return [];
@@ -739,8 +789,8 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
             h('span', { class: 'body' }, h('span', { class: 'txt' }, item.text)),
             h('button', { type: 'button', class: 'prio note-mark', 'aria-label': `Delete: ${item.text}`, title: 'Delete', onClick: () => actions.saveOwn(state.own.filter((own) => own.id !== item.id)) }, icon('trash'))));
         }
-        const input = h('input', { class: 'field', id: 'own-add', type: 'text', placeholder: 'Add something for yourself', 'aria-label': 'Add your own item' });
-        mine.push(h('form', { class: 'addrow', onSubmit: (event: Event) => { event.preventDefault(); const text = input.value; input.value = ''; void actions.addOwnItem(text); } }, input, h('button', { type: 'submit', class: 'btn' }, icon('plus'), 'Add')));
+        const input = h('input', { class: 'field', id: 'own-add', type: 'text', value: state.ownDraft, placeholder: 'Add something for yourself', 'aria-label': 'Add your own item', onInput: (event: Event) => actions.setOwnDraft((event.target as HTMLInputElement).value) });
+        mine.push(h('form', { class: 'addrow', onSubmit: (event: Event) => { event.preventDefault(); const text = state.ownDraft || input.value; state.ownDraft = ''; input.value = ''; void actions.addOwnItem(text); } }, input, h('button', { type: 'submit', class: 'btn' }, icon('plus'), 'Add')));
         list.push(h('div', { class: 'gitems' }, ...mine));
       }
     }
@@ -801,7 +851,7 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
       h('div', { class: `split${selected ? ' with-side' : ''}`, style: `--side-w:${settings.sideWidth}px` },
         h('div', { class: 'list', role: 'listbox', 'aria-label': 'Todos' }, ...boxes),
         selected ? columnHandle(feed) : null,
-        selected ? h('aside', { class: 'insp side' }, ...inspector(ctx, selected)) : null),
+        selected ? h('aside', { class: 'insp side' }, ...inspector(ctx, selected, 'side')) : null),
       h('div', { class: 'keys' }, h('kbd', null, 'j'), ' ', h('kbd', null, 'k'), ' move · ', settings.ticking ? h('span', null, h('kbd', null, 'x'), ' tick · ') : null, h('kbd', null, 't'), ' tell the agent · ', h('kbd', null, '/'), ' filter · ', h('kbd', null, 'h'), ' history', state.parentId ? h('span', null, ' · ', h('kbd', null, 'u'), ' parent') : null),
     ];
   };
@@ -827,29 +877,46 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
 
   const transitions = (): boolean => feed.settings.motion && 'startViewTransition' in document && !matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // A poll never interrupts typing, and a redraw keeps focus and scroll.
+  // A poll never interrupts typing, and a redraw keeps focus, the cursor and scroll.
+  // Every field you type in has an id that is unique on the page and a value kept in state.
   function render(force = false, animate = false): void {
+    // Mid-composition (an IME, a dead key) a redraw would cut the character in half: wait for it to end.
+    if (composing) { renderLater = true; return; }
     const active = document.activeElement;
-    const typing = active instanceof HTMLTextAreaElement || (active instanceof HTMLInputElement && active.type === 'text');
+    const typing = isTypingField(active);
     if (!force && typing) return;
     const signature = JSON.stringify([state, feed.view, feed.session, feed.settings, workspace.sessions.length, workspace.byId(feed.session?.id ?? '')?.activity]);
     if (!force && signature === renderSig) return;
     renderSig = signature;
-    const focusId = active instanceof HTMLElement ? active.id : '';
-    const selection = active instanceof HTMLInputElement && active.type !== 'range' ? active.selectionStart : null;
-    const scroll = document.scrollingElement?.scrollTop ?? 0;
+    // A view transition paints later: read focus, cursor and scroll at paint time, not now.
     const paint = (): void => {
+      if (composing) { renderLater = true; return; }
+      const current = document.activeElement;
+      const focusId = current instanceof HTMLElement ? current.id : '';
+      const field = current instanceof HTMLTextAreaElement || (current instanceof HTMLInputElement && SELECTABLE.has(current.type)) ? current : null;
+      const caret = field ? { start: field.selectionStart, end: field.selectionEnd, direction: field.selectionDirection ?? 'none', top: field.scrollTop } : null;
+      const scroll = document.scrollingElement?.scrollTop ?? 0;
       root.replaceChildren(h('div', { class: surface === 'page' ? 'overview' : 'panel' }, nav(), h('div', { class: 'page' }, ...body())));
       if (document.scrollingElement) document.scrollingElement.scrollTop = scroll;
       if (focusId) {
         const again = document.getElementById(focusId);
-        again?.focus();
-        if (again instanceof HTMLInputElement && selection !== null) again.setSelectionRange(selection, selection);
+        again?.focus({ preventScroll: true });
+        if (caret && (again instanceof HTMLTextAreaElement || again instanceof HTMLInputElement) && caret.start !== null && caret.end !== null) {
+          const end = again.value.length;
+          try { again.setSelectionRange(Math.min(caret.start, end), Math.min(caret.end, end), caret.direction); } catch { /* a type without a selection */ }
+          again.scrollTop = caret.top;
+        }
       }
     };
     if (animate && transitions()) (document as unknown as { startViewTransition(run: () => void): void }).startViewTransition(paint);
     else paint();
   }
+
+  window.addEventListener('compositionstart', () => { composing = true; });
+  window.addEventListener('compositionend', () => {
+    composing = false;
+    if (renderLater) { renderLater = false; render(true); }
+  });
 
   window.addEventListener('keydown', (event) => {
     const target = event.target;
@@ -948,8 +1015,8 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
       if (document.visibilityState === 'hidden') return;
       void refreshOverview();
       if (state.tab === 'setup' && state.needsRestart) void loadOtherSessions().then(() => render(true));
-      // Times on screen ("updated 3m ago") age even when nothing else moves.
-      if (state.tab === 'list' || state.tab === 'overview') render(true);
+      // Times on screen ("updated 3m ago") age even when nothing else moves. Not while you type.
+      if ((state.tab === 'list' || state.tab === 'overview') && !isTypingField(document.activeElement)) render(true);
     }, OVERVIEW_EVERY_MS);
     render(true);
     void refreshOverview();
@@ -957,6 +1024,10 @@ const createApp = (host: Host, root: HTMLElement, surface: 'panel' | 'page', add
 
   return { ...ctx, start };
 };
+
+// Fields whose cursor a redraw puts back.
+const SELECTABLE = new Set(['text', 'search', 'url', 'tel', 'password']);
+const isTypingField = (element: Element | null): boolean => element instanceof HTMLTextAreaElement || (element instanceof HTMLInputElement && SELECTABLE.has(element.type));
 
 const DIGEST_SYSTEM = 'You summarise coding agents\' progress for the developer who runs them. Plain sentences, at most four. Say first which sessions wait on the developer, then what moved, then anything that looks stalled. State only what the lists and states show. No preamble.';
 

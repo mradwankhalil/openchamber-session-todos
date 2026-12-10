@@ -64,6 +64,8 @@ Each version of a list is kept on your computer. Replay how a plan changed, and 
 
 Turn on **Let me tick items** in Settings to tick items and add notes. Agents never see these unless you choose to tell them about an item. Your marks stay separate from the agent's list, so a tick is never mistaken for the agent's own progress.
 
+Click an item to open it. An item can hold as many notes as you like: type one and choose **Add note** (or press Ctrl+Enter). Under **Tell the agent**, pick what you want to say: **I finished it**, **Do it next**, **Drop it**, **Ask status**, or **Just my notes**. Each note has a box: ticked notes are added to the message. The exact text shows below the choices, and **Put in message box** places it in the chat's message box. Nothing is sent until you send it.
+
 ### Small things that help
 
 - **Honest states.** A session waiting on your permission or answer says so, and a session that has gone quiet with work still open says "no activity" (after 10 minutes by default).
@@ -134,7 +136,7 @@ A managed or organisation-wide config can force the setting off. The setup check
 
 ### Optional: keep agents' todos on the session's list
 
-The page has three boxes, each folding from its title: **This session** (its name and ID, each with a copy button, then its todo groups and your own items), **Subagents**, and **Plans**. If the session works on a plan from Project knowledge, the Plans box shows its title, how many steps are done, and its phases and steps; phases with work left start unfolded and finished ones folded. Click the title to open Project knowledge. It is the plan OpenChamber sent to this session or, when none was sent, the plan file this session was the last top-level session to edit.
+The page has three boxes, each folding from its title: **This session** (its name and ID, each with a copy button, then its todo groups and your own items), **Subagents**, and **Plans**. If the session works on a plan from Project knowledge, the Plans box shows its title, how many steps are done, and its phases and steps; phases with work left start unfolded and finished ones folded. Click the title to open Project knowledge. It is the plan OpenChamber sent to this session or, when none was sent, the plan file this session was the last top-level session to edit. Steps come from checkbox lines (`- [ ]`, `- [x]`) under a `## Steps` heading. When a plan shows no steps, the box says why: the plan has no such checklist, or OpenChamber would not return its text, which happens to plan files over 200,000 characters.
 
 Asked to track something, an agent may save it to OpenChamber's project backlog instead of the session's list. Those items appear under **Project Todos Backlog**, one line each: click one to read all of it, or the arrow to open Project knowledge. To keep them on the session's list instead, choose **Keep them on the session's list** in the setup check. That adds one small OpenCode plugin file, which you can remove with **Stop doing this**. It only blocks new backlog todos created by agents. Notes, plans and the Project panel are untouched.
 
